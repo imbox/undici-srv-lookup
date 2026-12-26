@@ -39,12 +39,19 @@ module.exports = function createSrvLookup ({
             })
           }
         } catch (err) {
-          if (!err.message.includes('ENODATA')) {
+          if (err.code !== 'ENODATA') {
             errors.push(err)
           }
         }
       })
     )
+
+    // undici removes expired addresses one by one and only does a new lookup when
+    // all are gone. With different ttls the last ones would get all the traffic.
+    const ttl = Math.min(...addresses.map(address => address.ttl))
+    for (const address of addresses) {
+      address.ttl = ttl
+    }
 
     if (logger) {
       const duration = performance.now() - start
@@ -56,34 +63,34 @@ module.exports = function createSrvLookup ({
     }
 
     if (addresses.length === 0 && errors.length > 0) {
-      throw new AggregateError(errors)
+      throw new AggregateError(errors, `Failed to resolve all SRV targets of ${url.hostname}`)
+    }
+
+    for (const err of errors) {
+      logger?.warn(err, 'Failed to resolve an SRV target of %s', url.hostname)
     }
 
     return addresses
   }
 
-  if (dedupe) {
-    const cache = new Map()
-    return callbackify(async (url, opts) => {
-      const { origin } = url
-
-      if (cache.has(origin)) {
-        return cache.get(origin)
-      }
-
-      const promise = resolve(url, opts)
-        .then(results => {
-          cache.delete(origin)
-          return results
-        }).catch(err => {
-          cache.delete(origin)
-          throw err
-        })
-
-      cache.set(origin, promise)
-      return promise
-    })
-  } else {
-    return callbackify(resolve)
+  const pending = new Map()
+  const resolveOnce = (url, opts) => {
+    let promise = pending.get(url.origin)
+    if (!promise) {
+      promise = resolve(url, opts).finally(() => pending.delete(url.origin))
+      pending.set(url.origin, promise)
+    }
+    return promise
   }
+
+  const lookup = dedupe ? resolveOnce : resolve
+  let offset = 0
+
+  return callbackify(async (url, opts) => {
+    const addresses = await lookup(url, opts)
+    // undici picks the first address after each lookup, so without rotation
+    // all requests waiting for a lookup would go to the same target
+    const start = offset++ % addresses.length
+    return [...addresses.slice(start), ...addresses.slice(0, start)]
+  })
 }
