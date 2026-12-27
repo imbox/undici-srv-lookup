@@ -14,7 +14,7 @@
   "license": "MIT",
   "description": "Resolve addresses for undici via SRV records",
   "devDependencies": {
-    "@types/node": "^24.10.1",
+    "@types/node": "^26.6.12",
     "eslint": "^9.39.1",
     "neostandard": "^0.12.2",
     "pino": "^10.1.0",
